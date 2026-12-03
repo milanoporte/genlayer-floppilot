@@ -21,7 +21,6 @@ import json
 from dataclasses import dataclass
 
 from genlayer import *
-import genlayer.gl.vm as glvm
 
 
 TECHNOCORE_BASE = "https://technocore.chat"
@@ -123,21 +122,21 @@ class FlopPilotAttestation(gl.Contract):
         utc_date: str,
     ) -> str:
         if gl.message.sender_address != self.owner:
-            raise Exception("only owner can submit attestations")
+            raise gl.vm.UserError("only owner can submit attestations")
         if not did.startswith("did:"):
-            raise Exception("invalid did")
+            raise gl.vm.UserError("invalid did")
         if not (0 < len(room) <= MAX_ROOM_CHARS):
-            raise Exception("invalid room")
+            raise gl.vm.UserError("invalid room")
         if int(first_sequence) < 0 or int(last_sequence) < int(first_sequence):
-            raise Exception("invalid sequence range")
+            raise gl.vm.UserError("invalid sequence range")
         if len(digest) != 64:
-            raise Exception("digest must be a sha256 hex string")
+            raise gl.vm.UserError("digest must be a sha256 hex string")
         if not summary or len(summary) > MAX_SUMMARY_CHARS:
-            raise Exception("invalid summary")
+            raise gl.vm.UserError("invalid summary")
 
         attestation_id = f"{utc_date}:{did}:{int(first_sequence)}-{int(last_sequence)}"
         if attestation_id in self.attestations:
-            raise Exception("attestation already exists")
+            raise gl.vm.UserError("attestation already exists")
 
         self.attestations[attestation_id] = Attestation(
             id=attestation_id,
@@ -160,7 +159,7 @@ class FlopPilotAttestation(gl.Contract):
     @gl.public.write
     def verify_attestation(self, attestation_id: str) -> str:
         if attestation_id not in self.attestations:
-            raise Exception("unknown attestation")
+            raise gl.vm.UserError("unknown attestation")
         attestation = self.attestations[attestation_id]
 
         room = attestation.room
@@ -213,7 +212,7 @@ Respond with JSON only:
             }
 
         def validator_fn(leader_result) -> bool:
-            if not isinstance(leader_result, glvm.Return):
+            if not isinstance(leader_result, gl.vm.Return):
                 return False
             leader = leader_result.calldata
             if not isinstance(leader, dict):
@@ -226,7 +225,7 @@ Respond with JSON only:
                 and mine["observed_messages"] == leader["observed_messages"]
             )
 
-        result = glvm.run_nondet_unsafe(leader_fn, validator_fn)
+        result = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
 
         attestation.verdict = str(result["verdict"])
         attestation.confidence = u256(int(result["confidence"]))
@@ -238,7 +237,7 @@ Respond with JSON only:
     @gl.public.view
     def get_attestation(self, attestation_id: str) -> dict:
         if attestation_id not in self.attestations:
-            raise Exception("unknown attestation")
+            raise gl.vm.UserError("unknown attestation")
         return self._to_dict(self.attestations[attestation_id])
 
     @gl.public.view
