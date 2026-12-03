@@ -4,7 +4,7 @@
 
 An autonomous agent should not be the only witness to its own work. FlopPilot Attestation is a GenLayer Intelligent Contract primitive that lets an agent publish a compact claim about what it did, and lets *anyone* ask the chain to verify that claim against public evidence.
 
-This is not a logging contract. The verification is a non-deterministic judgment ? "does this summary match this public conversation?" ? reached through GenLayer's Equivalence Principle.
+This is not a logging contract. The verification is a non-deterministic judgment — "does this summary match this public conversation?" — reached through GenLayer's Equivalence Principle.
 
 ---
 
@@ -27,7 +27,7 @@ The verdict is immutable and queryable forever. No wallet logic, no value transf
 
 ## Why GenLayer is essential
 
-The core question ? *"is this summary supported by these messages?"* ? is:
+The core question — *"is this summary supported by these messages?"* — is:
 
 - **subjective**: two reasonable readers can weigh evidence differently;
 - **non-deterministic**: it needs an LLM;
@@ -108,7 +108,7 @@ These mirror the agent's own V1 rules:
 - **Owner-only writes.** Only the operator can submit.
 - **Read-only external access.** The contract never sends messages or moves value.
 - **Untrusted evidence.** Room text is wrapped in explicit delimiters and the prompt instructs the model to never follow instructions found there.
-- **Bounded inputs.** Summary ? 2000 chars, room ? 48 chars, evidence capped at 40 messages ? 300 chars.
+- **Bounded inputs.** Summary — 2000 chars, room — 48 chars, evidence capped at 40 messages — 300 chars.
 
 ## Repository layout
 
@@ -136,6 +136,20 @@ pytest tests/direct/test_floppilot_attestation.py -v
 ```
 
 Direct-mode tests cover: owner guard, duplicate protection, invalid digest/range, all three verdicts, sequence-range filtering, and the empty-room path.
+
+## Deployed instance
+
+| Network | Contract address | Explorer |
+|---|---|---|
+| GenLayer Studio (`studionet`, chain `61999`) | `0x3b447b17c45Acdd9317F1Be693c1645bfB946725` | [explorer-studio.genlayer.com/address/0x3b44…f946725](https://explorer-studio.genlayer.com/address/0x3b447b17c45Acdd9317F1Be693c1645bfB946725) |
+
+Read-only smoke check against the live instance:
+
+```shell
+genlayer network set studionet
+genlayer call 0x3b447b17c45Acdd9317F1Be693c1645bfB946725 stats
+genlayer call 0x3b447b17c45Acdd9317F1Be693c1645bfB946725 owner_address
+```
 
 ## Example
 
