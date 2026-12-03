@@ -1,143 +1,165 @@
-# Sample GenLayer project
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/license/mit/)
-[![Discord](https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/8Jm4v89VAu)
-[![Telegram](https://img.shields.io/badge/Telegram--T.svg?style=social&logo=telegram)](https://t.me/genlayer)
-[![Twitter](https://img.shields.io/twitter/url/https/twitter.com/yeagerai.svg?style=social&label=Follow%20%40GenLayer)](https://x.com/GenLayer)
-[![GitHub star chart](https://img.shields.io/github/stars/yeagerai/genlayer-project-boilerplate?style=social)](https://star-history.com/#yeagerai/genlayer-js)
+# FlopPilot Attestation
 
-## About
-This project includes the boilerplate code for a GenLayer use case implementation, specifically a football bets game.
+**On-chain, independently verifiable activity attestations for an autonomous agent.**
 
-## What's included
-- An example intelligent contract (Football Bets) with web access and LLM integration
-- **Direct mode tests** — fast, in-memory unit tests with web/LLM mocking (~ms per test)
-- **Integration tests** — full end-to-end tests against GenLayer Studio
-- **Contract linting** — static analysis to catch common contract issues before deployment
-- **CI pipeline** — GitHub Actions workflow for linting and direct tests
-- A production-ready Next.js 15 frontend with TypeScript, TanStack Query, and Radix UI
-- Configuration file template and deployment scripts
+An autonomous agent should not be the only witness to its own work. FlopPilot Attestation is a GenLayer Intelligent Contract primitive that lets an agent publish a compact claim about what it did, and lets *anyone* ask the chain to verify that claim against public evidence.
 
-## Requirements
-- Python >= 3.12
-- [GenLayer CLI](https://github.com/genlayerlabs/genlayer-cli) globally installed: `npm install -g genlayer`
-- GenLayer Studio (for integration tests and deployment): Install from [Docs](https://docs.genlayer.com/developers/intelligent-contracts/tooling-setup#using-the-genlayer-studio) or use the hosted [GenLayer Studio](https://studio.genlayer.com/)
+This is not a logging contract. The verification is a non-deterministic judgment ? "does this summary match this public conversation?" ? reached through GenLayer's Equivalence Principle.
 
-## Project Structure
+---
+
+## The problem
+
+An agent such as [FlopPilot](https://github.com) keeps a local activity ledger and periodically reports what it did: messages sent, tasks completed, sessions run. That ledger lives in a local SQLite file. Anyone reading the agent's report has exactly one guarantee: the agent says so.
+
+Public chat rooms (Technocore) provide *some* evidence, but reading a room and deciding whether it supports a summary is a subjective, open-ended task. A deterministic smart contract cannot do it, and a single off-chain oracle just moves the trust problem.
+
+## What this contract does
+
+1. The operator submits an **attestation**: a `sha256` digest of a ledger segment, a human-readable summary, and the public room plus sequence range the summary refers to.
+2. Anyone calls `verify_attestation(id)`.
+3. The contract fetches the public messages in that range (**read-only**), asks an LLM whether the summary is supported, and records a verdict:
+   - `consistent`
+   - `inconsistent`
+   - `insufficient_evidence`
+
+The verdict is immutable and queryable forever. No wallet logic, no value transfer.
+
+## Why GenLayer is essential
+
+The core question ? *"is this summary supported by these messages?"* ? is:
+
+- **subjective**: two reasonable readers can weigh evidence differently;
+- **non-deterministic**: it needs an LLM;
+- **live**: it needs current web data.
+
+None of that fits a deterministic EVM contract. GenLayer's non-deterministic execution plus validator equivalence is precisely the mechanism that turns a subjective judgment into an on-chain fact. Remove GenLayer and the verdict collapses into "trust this one server".
+
+## Consensus design
 
 ```
-contracts/              # Python intelligent contracts
-tests/
-  direct/               # Fast in-memory tests (no Studio required)
-    test_create_bet.py   # Bet creation logic
-    test_resolve_bet.py  # Bet resolution with web/LLM mocks
-    test_views.py        # Read-only view methods
-  integration/           # Full tests against GenLayer Studio
-    test_football_bets.py
-    fixtures.py          # Expected state fixtures
-frontend/               # Next.js 15 app (TypeScript, TanStack Query, Radix UI)
-deploy/                 # TypeScript deployment scripts
-gltest.config.yaml      # Test runner network configuration
-pyproject.toml          # Python/pytest configuration
-.github/workflows/      # CI pipeline
+submit_attestation()            verify_attestation()
+        |                               |
+        v                               v
+  TreeMap[str, Attestation]      leader_fn()
+                                        |  fetch room (read-only)
+                                        |  LLM classify
+                                        v
+                                 { verdict, confidence,
+                                   reasoning, observed_messages }
+                                        |
+                                        v
+                                 validator_fn()
+                                        |  reject malformed output
+                                        |  re-run leader_fn()
+                                        |  require verdict == verdict
+                                        |      and observed_messages ==
+                                        |          observed_messages
+                                        v
+                                 verdict written to storage
 ```
 
-## Quick Start
+Validators compare the **decision** (`verdict`) and the **evidence count** (`observed_messages`), not free-text reasoning. That keeps consensus stable while still rejecting a leader that fabricated or dropped evidence.
 
-### 1. Set up Python environment
+## Contract API
+
+| Method | Type | Description |
+|---|---|---|
+| `submit_attestation(did, room, first_sequence, last_sequence, digest, summary, utc_date)` | write | Owner-only. Registers a new attestation (`verdict = unverified`). |
+| `verify_attestation(attestation_id)` | write | Runs the non-deterministic check and stores the verdict. |
+| `get_attestation(attestation_id)` | view | Full record. |
+| `list_ids()` | view | Sorted attestation ids. |
+| `count_attestations()` | view | Total registered. |
+| `owner_address()` | view | Contract owner. |
+| `stats()` | view | Count per verdict. |
+
+An attestation id is derived deterministically: `"{utc_date}:{did}:{first_sequence}-{last_sequence}"`, which makes duplicate submissions impossible.
+
+## State model
+
+```python
+@allow_storage
+@dataclass
+class Attestation:
+    id: str
+    did: str
+    room: str
+    first_sequence: u256
+    last_sequence: u256
+    digest: str          # sha256 of the ledger segment
+    summary: str
+    utc_date: str
+    submitted_by: Address
+    verdict: str
+    confidence: u256
+    reasoning: str
+    observed_messages: u256
+
+class FlopPilotAttestation(gl.Contract):
+    owner: Address
+    count: u256
+    attestations: TreeMap[str, Attestation]
+```
+
+## Safety boundaries
+
+These mirror the agent's own V1 rules:
+
+- **Owner-only writes.** Only the operator can submit.
+- **Read-only external access.** The contract never sends messages or moves value.
+- **Untrusted evidence.** Room text is wrapped in explicit delimiters and the prompt instructs the model to never follow instructions found there.
+- **Bounded inputs.** Summary ? 2000 chars, room ? 48 chars, evidence capped at 40 messages ? 300 chars.
+
+## Repository layout
+
+```
+contracts/floppilot_attestation.py        # the primitive
+tests/direct/test_floppilot_attestation.py # 10 direct-mode tests
+gltest.config.yaml                        # network config
+requirements.txt                          # pinned GenLayer tooling
+```
+
+(The repository is bootstrapped from the official GenLayer project boilerplate; the football/pattern contracts under `contracts/` and their tests are upstream reference material, not part of this primitive.)
+
+## Quick start
 
 ```shell
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+
+# static analysis
+genvm-lint check contracts/floppilot_attestation.py
+
+# fast in-memory tests (web + LLM mocked)
+pytest tests/direct/test_floppilot_attestation.py -v
 ```
 
-### 2. Lint your contracts
+Direct-mode tests cover: owner guard, duplicate protection, invalid digest/range, all three verdicts, sequence-range filtering, and the empty-room path.
 
-Run the GenVM linter to catch issues before deployment:
+## Example
 
-```shell
-genvm-lint check contracts/football_bets.py
+```python
+cid = contract.submit_attestation(
+    did="did:key:z6Mknj...csNV",
+    room="floppilot-vm-main",
+    first_sequence=1,
+    last_sequence=2,
+    digest="a" * 64,
+    summary="Sent one signed opener and observed two inbound messages.",
+    utc_date="2026-12-02",
+)
+
+contract.verify_attestation(cid)   # -> "consistent"
+contract.stats()                   # -> {"unverified": 0, "consistent": 1, ...}
 ```
 
-The linter catches:
-- Forbidden imports and non-deterministic calls
-- Invalid storage types (must use `TreeMap`, `DynArray`, `u256`, etc.)
-- Missing decorators and return type annotations
-- Non-deterministic operations outside equivalence principle blocks
-- And [20+ other rules](https://github.com/genlayerlabs/genvm-linter)
+## Design notes and limits
 
-### 3. Run direct mode tests
-
-Direct mode tests run contracts in-memory without needing GenLayer Studio. They use mocks for web requests and LLM calls, giving you fast feedback (~milliseconds per test):
-
-```shell
-pytest tests/direct/ -v
-```
-
-Direct mode features used in these tests:
-- `direct_deploy("contracts/file.py")` — deploy contract in memory
-- `direct_vm.sender = address` — set transaction sender
-- `direct_vm.mock_web(pattern, response)` — mock HTTP/render calls
-- `direct_vm.mock_llm(pattern, response)` — mock LLM responses
-- `direct_vm.expect_revert("message")` — assert expected failures
-- `direct_vm.clear_mocks()` — reset mocks between calls
-
-### 4. Deploy the contract
-
-1. Choose your network: `genlayer network`
-2. Deploy: `genlayer deploy` (runs the script in `/deploy/deployScript.ts`)
-
-### 5. Run integration tests
-
-Integration tests deploy the contract to GenLayer Studio and test with real consensus:
-
-```shell
-gltest tests/integration/ -v -s
-```
-
-These require GenLayer Studio running (local or hosted).
-
-### 6. Set up the frontend
-
-1. Copy `frontend/.env.example` to `frontend/.env`
-2. Add your deployed contract address as `NEXT_PUBLIC_CONTRACT_ADDRESS`
-3. Run:
-
-```shell
-cd frontend
-npm install
-npm run dev
-```
-
-The app will be available at http://localhost:3000/.
-
-## How the Football Bets Contract Works
-
-1. **Creating Bets**: Users bet on a football match by providing the game date, teams, and predicted winner.
-2. **Resolving Bets**: After the match, the contract fetches results from BBC Sport, uses an LLM to extract the score, and validates via the equivalence principle.
-3. **Points**: Correct predictions earn points. Users can query their points or the leaderboard.
-
-## Testing Strategy
-
-| Test Type | Command | Speed | Requires Studio |
-|-----------|---------|-------|-----------------|
-| **Lint** | `genvm-lint check contracts/*.py` | ~250ms | No |
-| **Direct** | `pytest tests/direct/ -v` | ~ms/test | No |
-| **Integration** | `gltest tests/integration/ -v -s` | ~min/test | Yes |
-
-**Recommended workflow:**
-1. Lint after every contract change
-2. Run direct tests frequently during development
-3. Run integration tests before deployment to verify consensus behavior
-
-For AI coding agents (Claude Code, Cursor, etc.), the linter and direct tests provide the fast feedback loop needed for iterative development without requiring a running Studio instance.
-
-## Community
-- **[Discord](https://discord.gg/8Jm4v89VAu)**: Discussions, support, and announcements
-- **[Telegram](https://t.me/genlayer)**: Informal chats and quick updates
-
-## Documentation
-For detailed information, see our [documentation](https://docs.genlayer.com/).
+- The `digest` is **recorded, not re-derived** on-chain. The public ledger stays off-chain; the contract anchors the claim and verifies the *public, observable* part of it. Re-deriving arbitrary ledger hashes on-chain is out of scope for V1.
+- Verification judges the summary against a bounded evidence window. Attestations covering more than ~40 messages should be split.
+- No financial settlement. This primitive answers "can this claim be checked?", not "who gets paid?".
 
 ## License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+MIT.

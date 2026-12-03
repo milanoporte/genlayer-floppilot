@@ -23,3 +23,6 @@ __pycache__/
 *.compiled.js
 package-lock.json
 
+
+# local runtime logs
+*.log
