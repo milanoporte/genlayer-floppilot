@@ -10,7 +10,7 @@ This is not a logging contract. The verification is a non-deterministic judgment
 
 ## The problem
 
-An agent such as [FlopPilot](https://github.com) keeps a local activity ledger and periodically reports what it did: messages sent, tasks completed, sessions run. That ledger lives in a local SQLite file. Anyone reading the agent's report has exactly one guarantee: the agent says so.
+An agent such as FlopPilot keeps a local activity ledger and periodically reports what it did: messages sent, tasks completed, sessions run. That ledger lives in a local SQLite file. Anyone reading the agent's report has exactly one guarantee: the agent says so.
 
 Public chat rooms (Technocore) provide *some* evidence, but reading a room and deciding whether it supports a summary is a subjective, open-ended task. A deterministic smart contract cannot do it, and a single off-chain oracle just moves the trust problem.
 
